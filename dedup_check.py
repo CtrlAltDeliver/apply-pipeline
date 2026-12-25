@@ -97,6 +97,19 @@ def _header_index(header: list[str], *names: str) -> int | None:
     return None
 
 
+def _alt_urls(row, idx, primary: str) -> list[str]:
+    """The row's other URL, from `Company Posting URL`.
+
+    When a LinkedIn link is resolved to its ATS URL (resolve_ats_url.py) the
+    LinkedIn one moves here. Both must match, or a later LinkedIn sighting of the
+    same role falls back to title-only matching.
+    """
+    if idx is None or idx >= len(row) or not row[idx]:
+        return []
+    alt = str(row[idx]).strip()
+    return [alt] if alt and alt != primary else []
+
+
 def load_applied_from_tracker(path: str) -> list[dict]:
     """Read the application tracker and return every row (any status — a rejected
     role still shouldn't resurface). Missing Title/Link cells are tolerated."""
@@ -116,6 +129,7 @@ def load_applied_from_tracker(path: str) -> list[dict]:
     ci = _header_index(header, "Company name", "Company")
     ti = _header_index(header, "Title")
     li = _header_index(header, "Link")
+    pi = _header_index(header, "Company Posting URL")
     si = _header_index(header, "Status")
     if ci is None:
         return []
@@ -130,6 +144,7 @@ def load_applied_from_tracker(path: str) -> list[dict]:
             "title": title,
             "normalized_title": normalize_title(title) if title else "",
             "url": get(li),
+            "alt_urls": _alt_urls(r, pi, get(li)),
             "status": get(si),
         })
     return out
@@ -156,6 +171,7 @@ def load_rejected_opps(path: str) -> list[dict]:
     ci = _header_index(header, "Company name", "Company")
     ti = _header_index(header, "Title")
     li = _header_index(header, "Link")
+    pi = _header_index(header, "Company Posting URL")
     ri = _header_index(header, "Reason")
     if ci is None or ti is None:
         return []
@@ -172,6 +188,7 @@ def load_rejected_opps(path: str) -> list[dict]:
             "title": title,
             "normalized_title": normalize_title(title),
             "url": get(li),
+            "alt_urls": _alt_urls(r, pi, get(li)),
             "reason": get(ri),
         })
     return out
@@ -181,6 +198,17 @@ def load_rejected_opps(path: str) -> list[dict]:
 # Classification
 # ---------------------------------------------------------------------------
 
+def _index_urls(row: dict, by_url: dict, by_ats_id: dict) -> None:
+    """Index a row under every URL it carries, first writer wins."""
+    for u in [row["url"], *row.get("alt_urls", [])]:
+        if not u:
+            continue
+        by_url.setdefault(u, row)
+        family, jid = extract_ats_id(u)
+        if family and jid:
+            by_ats_id.setdefault((family, jid), row)
+
+
 def classify(
     candidates: list[dict],
     folder_data: dict,
@@ -189,14 +217,12 @@ def classify(
 ) -> list[dict]:
     rejected_opps_rows = rejected_opps_rows or []
 
-    tracker_by_url = {a["url"]: a for a in applied_rows if a["url"]}
+    tracker_by_url: dict[str, dict] = {}
     tracker_by_ats_id: dict[tuple[str, str], dict] = {}
     tracker_by_company_title: dict[tuple[str, str], dict] = {}
     tracker_companies: set[str] = set()
     for a in applied_rows:
-        family, jid = extract_ats_id(a["url"])
-        if family and jid:
-            tracker_by_ats_id[(family, jid)] = a
+        _index_urls(a, tracker_by_url, tracker_by_ats_id)
         ck = normalize_company(a["company"])
         tracker_companies.add(ck)
         if a["normalized_title"]:
@@ -209,11 +235,7 @@ def classify(
         ck = normalize_company(r["company"])
         if r["normalized_title"]:
             rejected_by_key[(ck, r["normalized_title"])] = r
-        if r["url"]:
-            rejected_by_url[r["url"]] = r
-            family, jid = extract_ats_id(r["url"])
-            if family and jid:
-                rejected_by_ats_id[(family, jid)] = r
+        _index_urls(r, rejected_by_url, rejected_by_ats_id)
 
     # Folder dedup keyed on the normalized company name, since folder names drift
     # on corporate suffixes the same way tracker rows do. First writer wins on a

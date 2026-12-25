@@ -7,6 +7,8 @@ no to, so they never resurface). This script sweeps the active sheet:
 
   - Rows where `Worth Applying` = N or `Valid?` = N  → moved to the rejected
     sheet with today's date and a one-line reason.
+    Every column is carried across by name, including your own
+    `Reason for not applying` note, which the rejection-learnings skill reads.
   - Rows where `Applied` = Y/Yes                     → deleted (already applied).
   - Surviving rows are renumbered so `S.No` stays sequential.
 
@@ -19,8 +21,10 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import os
+import sys
 
-from openpyxl import load_workbook
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tracker_io import edit_workbook  # noqa: E402
 
 
 def is_yes(v) -> bool:
@@ -74,7 +78,12 @@ def build_rejected_row(opp_header: list, vals: list, rej_header: list,
 
 
 def purge(path: str) -> dict:
-    wb = load_workbook(path)
+    """Sweep the workbook at `path` under the tracker lock; returns the counts."""
+    with edit_workbook(path, label="purge_opportunities") as wb:
+        return _purge(wb, path)
+
+
+def _purge(wb, path: str) -> dict:
     if "Opportunities" not in wb.sheetnames:
         raise SystemExit(f"missing sheet 'Opportunities' in {path}")
     opp = wb["Opportunities"]
@@ -138,7 +147,6 @@ def purge(path: str) -> dict:
             vals[sno_col - 1] = i
         opp.append(vals)
 
-    wb.save(path)
     return {"kept": len(keep_rows), "rejected_moved": rejected_count,
             "applied_dropped": applied_dropped}
 

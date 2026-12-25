@@ -5,7 +5,7 @@ window, salary floor, currency conversion, and the location-preference
 ruleset. Edit these for your own search; the engine reads them at runtime.
 
 The location ruleset shipped below encodes ONE example preference
-(Canada-focused, Calgary-preferred, Ontario allowed above a salary floor).
+(Canada-focused, Calgary-preferred, Ontario and BC allowed above a salary floor).
 Swap the regexes for your own geography — the classifier logic in
 ``discover.py`` is generic and does not hard-code any city.
 """
@@ -27,6 +27,31 @@ USER_AGENT_BROWSER = (
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 MAX_WORKERS = 12
+
+# --- Search scope ----------------------------------------------------------
+# Keywords for the sources that take a query (Amazon, Apple, Netflix, LinkedIn).
+# title_filter.py still judges every title, so casting slightly wide is safe.
+SEARCH_QUERIES = ["technical program manager", "technical project manager"]
+# Country scoping for those same sources. Change all of these together.
+HOME_COUNTRY_NAME = "Canada"
+AMAZON_COUNTRY = "CAN"
+APPLE_LOCATION = "postLocation-CANC"
+
+# LinkedIn guest search returns only the newest ~60 cards per query and ignores
+# its paging cursor, so recall comes from several narrow queries, not one deep one.
+LINKEDIN_LOCATIONS = [
+    "Canada",
+    "Calgary, Alberta, Canada",
+    "Toronto, Ontario, Canada",
+    "Vancouver, British Columbia, Canada",
+]
+# Title variants that surface cards the core keywords bury. Searched country-wide.
+LINKEDIN_EXTRA_KEYWORDS = [
+    "Senior Technical Program Manager",
+    "Staff Technical Program Manager",
+    "Technology Program Manager",
+    "Senior Program Manager",
+]
 
 # --- Salary ----------------------------------------------------------------
 # Approximate FX used to normalize foreign salary bands into the home currency
@@ -64,14 +89,23 @@ REMOTE = re.compile(
 CONDITIONAL = re.compile(
     r"\b(?:toronto|ottawa|waterloo|mississauga|hamilton|kitchener|"
     r"markham|brampton|vaughan|burlington|oakville|guelph|kingston|"
-    r"windsor|thunder\s*bay|sudbury|ontario)\b",
+    r"windsor|thunder\s*bay|sudbury|richmond\s*hill|ontario|"
+    r"vancouver|victoria|burnaby|kelowna|kamloops|nanaimo|coquitlam|"
+    r"langley|richmond|surrey|british\s*columbia)\b",
     re.IGNORECASE,
 )
 # Standalone province abbreviation, careful not to match "On-site".
-CONDITIONAL_ABBR = re.compile(r",\s*ON\b|\bON,\b", re.IGNORECASE)
+CONDITIONAL_ABBR = re.compile(r",\s*(?:ON|BC)\b|\b(?:ON|BC),\b", re.IGNORECASE)
+
+# Signals a foreign location can't fake, used to settle city-name collisions
+# ("Vancouver, WA" vs "Vancouver, BC").
+HOME_ANCHOR = re.compile(
+    r"\bontario\b|\bbritish\s*columbia\b|,\s*(?:ON|BC)\b|\b(?:ON|BC),\b",
+    re.IGNORECASE,
+)
 
 HOME_OTHER = re.compile(
-    r"\b(?:montreal|montr[eé]al|vancouver|edmonton|winnipeg|halifax|"
+    r"\b(?:montreal|montr[eé]al|edmonton|winnipeg|halifax|"
     r"quebec\s*city|qu[eé]bec)\b",
     re.IGNORECASE,
 )
@@ -86,6 +120,26 @@ FOREIGN_CITY = re.compile(
     r"madrid|barcelona|warsaw|krakow|budapest|prague|lisbon|cape town|"
     r"nairobi|lagos|buenos aires|santiago|bogota|lima)\b",
     re.IGNORECASE,
+)
+
+# State or region after a comma. ", CA" is left out: it is both California and
+# the country code for Canada.
+FOREIGN_REGION = re.compile(
+    r",\s*(?:alabama|alaska|arizona|arkansas|california|colorado|connecticut|"
+    r"delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|"
+    r"kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|"
+    r"mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|"
+    r"new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|"
+    r"ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|"
+    r"south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|"
+    r"west\s+virginia|wisconsin|wyoming|district\s+of\s+columbia)\b",
+    re.IGNORECASE,
+)
+# Uppercase only: lowercased codes collide with words (", or", ", in", ", me").
+FOREIGN_REGION_ABBR = re.compile(
+    r",\s*(?:AL|AK|AZ|AR|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|"
+    r"MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|"
+    r"VA|WA|WV|WI|WY|DC)\b"
 )
 
 # Rank order for the output — lower sorts first.

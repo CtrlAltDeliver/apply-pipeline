@@ -32,6 +32,18 @@ INCLUDE_PATTERNS = [
     # filters (seniority cap, domain blocklist, AI veto) still apply.
     r"\b(?:Senior\s+|Sr\.?\s+|Staff\s+|Principal\s+|Lead\s+)?"
     r"Technical\s+Project\s+Manager\b",
+
+    # "Technology Program Manager" / "Manager, Technology Program Management" —
+    # a common TPM-equivalent variant.
+    r"\bTechnolog(?:y|ies)\s+Program\s+Manage(?:r|ment)\b",
+
+    # Blended "Technical Program / Product Manager" — the "/ Product" wedge
+    # defeats the contiguous pattern above.
+    r"\bTechnical\s+Program\s*/\s*Product\s+Manage(?:r|ment)\b",
+
+    # Self-labeled "(TPM)". EXCLUDE patterns run first, so an AI- or
+    # domain-tagged title is still vetoed.
+    r"\(\s*TPM\s*\)",
 ]
 
 EXCLUDE_PATTERNS = [
@@ -122,6 +134,10 @@ POSITIVE_CASES = [
     "Sr Technical Project Manager",
     "Staff Technical Project Manager",
     "Lead Technical Project Manager",
+    "Senior Technology Program Manager",
+    "Manager, Technology Program Management",
+    "Technical Program / Product Manager",
+    "Senior Product Manager (TPM)",
 ]
 
 NEGATIVE_CASES = [
@@ -154,6 +170,9 @@ NEGATIVE_CASES = [
     "Senior Technical Program Manager, ML Platform",
     "TPM, MLOps",
     "Engineering Manager",                                      # not TPM
+    # EXCLUDE still wins over the "(TPM)" include
+    "Senior Generative AI Program Manager (TPM)",
+    "Marketing Program Manager (TPM)",
 ]
 
 

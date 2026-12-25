@@ -36,6 +36,12 @@ def test_location_tiers():
         "San Francisco, CA": "reject",     # foreign
         "Remote": "maybe",                 # unspecified remote
         "New York; Toronto, Canada": "conditional",  # multi-loc, home wins
+        "Vancouver, BC": "conditional",
+        "Vancouver, WA": "reject",         # city name collides across the border
+        "Richmond, Virginia, United States": "reject",
+        "Remote, US; Toronto, ON, Canada": "remote_home",
+        "Canada": "remote_home",           # country-wide, no city
+        "Edmonton, AB": "reject",
     }
     for loc, expected in cases.items():
         assert discover.classify_location(loc) == expected, loc
@@ -57,6 +63,9 @@ def test_normalize():
     assert normalize_title("Sr. Technical Program Manager II") == "senior technical program manager"
     assert normalize_company("Scribd Inc") == normalize_company("Scribd")
     assert normalize_company("CNN (Warner Bros. Discovery)") == "cnn"
+    assert normalize_company("Prime Video Amazon MGM Studios") == "prime video"
+    assert normalize_company("Amazon - Some Team") == normalize_company("Amazon") == "amazon"
+    assert normalize_company("T-Mobile") == "t mobile"
 
 
 def test_seen_dedup(tmp_path=None):
@@ -74,6 +83,43 @@ def test_seen_dedup(tmp_path=None):
     assert (normalize_company("Foo"), normalize_title("Senior TPM")) in declined
     # Missing file → empty sets, no crash.
     assert discover.load_seen(os.path.join(d, "nope.json")) == (set(), set())
+
+
+def test_adapters_parse_sample_payloads():
+    import json
+    oracle = discover._parse_oracle_orc("Acme", "h.example", "CX_1", json.dumps({"items": [{
+        "requisitionList": [{"Id": 7, "Title": "Senior TPM", "PrimaryLocation": "Toronto, ON, Canada",
+                             "PostedDate": "2026-01-02"}]}]}))
+    assert oracle[0]["url"].endswith("/sites/CX_1/job/7")
+    assert oracle[0]["updated_at"].startswith("2026-01-02")
+    rip = discover._parse_rippling_detail("Acme", "acme", "u1", json.dumps({
+        "name": "Senior TPM", "workLocations": ["Remote (Canada)"], "url": "https://x/u1",
+        "description": {"role": "<p>Own the roadmap</p>"},
+        "payRangeDetails": [{"currency": "CAD", "frequency": "YEAR",
+                             "rangeStart": 150000, "rangeEnd": 190000}]}))
+    assert rip["salary_parsed"]["max"] == 190_000 and rip["content"] == "Own the roadmap"
+    amz = discover._parse_amazon("Amazon", json.dumps({"jobs": [{
+        "title": "Senior TPM", "normalized_location": "Virtual", "job_path": "/en/jobs/1",
+        "posted_date": "January 2, 2026"}]}))
+    assert discover.classify_location(amz[0]["location"]) == "remote_home"
+    for parse in (discover._parse_netflix, discover._parse_apple, discover._parse_amazon):
+        assert parse("X", "not json") == []
+
+
+def test_linkedin_throttled_page_keeps_role():
+    import linkedin_fallback as lf
+    card = {"job_id": "1", "url": "u", "title": "Senior Technical Program Manager",
+            "company": "Acme", "card_location": "Calgary, Alberta, Canada"}
+    saved = lf._collect, lf._fetch, lf.ENRICH_SLEEP
+    try:
+        lf._collect = lambda queries, stats: [dict(card)]
+        lf._fetch = lambda url, backoff: (None, "http_429")
+        lf.ENRICH_SLEEP = 0
+        r = lf.run()
+    finally:
+        lf._collect, lf._fetch, lf.ENRICH_SLEEP = saved
+    assert len(r["candidates"]) == 1 and r["candidates"][0]["needs_jd_review"]
+    assert r["stats"]["enrich_errors"] == {"http_429": 1} and r["stats"]["no_jd"] == 1
 
 
 if __name__ == "__main__":

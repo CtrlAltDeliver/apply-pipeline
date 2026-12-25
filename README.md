@@ -12,10 +12,10 @@ One fine day I got fed up of seeing the same old roles on LinkedIn that LinkedIn
 
 ## Why it exists
 
-Job boards are noisy and stale; company career pages are fresh but there are hundreds of them. This tool goes straight to the source — the ATS JSON APIs behind Greenhouse, Lever, Ashby, SmartRecruiters, Workday, and HiBob — and does the triage a person would do by hand, in about a minute:
+Job boards are noisy and stale; company career pages are fresh but there are hundreds of them. This tool goes straight to the source — the ATS JSON APIs behind Greenhouse, Lever, Ashby, SmartRecruiters, Workday, HiBob and others — and does the triage a person would do by hand, in about a minute:
 
 1. **Fan out** across every company in `ats-targets.yaml`, in parallel.
-2. **Normalize** six different ATS payload shapes into one common role record.
+2. **Normalize** a dozen different ATS payload shapes into one common role record.
 3. **Filter** by job title, location preference, and posting freshness.
 4. **Dedupe** against roles you've already applied to or passed on.
 5. **Rank and emit** the survivors as JSON (or a readable summary).
@@ -31,6 +31,7 @@ python3 discover.py --pretty              # human-readable summary
 python3 discover.py                       # full JSON on stdout
 python3 discover.py --max-age 14          # only roles posted in last 14 days
 python3 discover.py --seen seen.json      # skip roles you've already handled
+python3 discover.py --opps "TPM opportunities.xlsx"  # skip roles already in your backlog
 python3 discover.py --linkedin-fallback   # + best-effort LinkedIn tail (verify by hand)
 python3 linkedin_fallback.py --pretty     # run the fallback source on its own
 
@@ -39,6 +40,12 @@ python3 discover.py > candidates.json
 python3 dedup_check.py --candidates candidates.json --pretty   # drop applied/declined roles
 python3 purge_opportunities.py                                 # clean the opportunities sheet
 python3 promote_pending.py                                     # graduate applied folders + write tracker
+python3 add_opportunity.py --company "Acme" --title "Senior TPM" --link "https://..."   # add a role
+python3 resolve_ats_url.py --verify-links                      # find dead links in the backlog
+
+# Coverage: queue companies only LinkedIn found, so you can add them natively
+python3 linkedin_fallback.py --out linkedin_candidates.json
+python3 log_coverage_gaps.py --candidates linkedin_candidates.json
 ```
 
 Discovery requires Python 3.8+ and only PyYAML (the discovery itself uses the standard library). The folder/tracker layer additionally needs `openpyxl` to read the `.xlsx` trackers — both are in `requirements.txt`.
@@ -48,7 +55,7 @@ Discovery requires Python 3.8+ and only PyYAML (the discovery itself uses the st
 | Stage | File | What it does |
 |-------|------|--------------|
 | Discovery | `discover.py` | Parallel HTTP against each ATS's public JSON endpoint; per-platform adapters normalize the results |
-| Title filter | `title_filter.py` | Two-phase include/exclude regex ruleset, with 51 self-tests |
+| Title filter | `title_filter.py` | Two-phase include/exclude regex ruleset, with 57 self-tests |
 | Location + salary | `config.py` + `discover.py` | Tier-based location classifier; currency-aware salary parsing with an optional floor |
 | Normalization | `normalize.py` | Canonicalizes titles and company names so dedup matches across source drift |
 | Dedup (light) | `discover.py` | Optional `seen.json` of applied/declined roles |
@@ -56,10 +63,14 @@ Discovery requires Python 3.8+ and only PyYAML (the discovery itself uses the st
 | **Folder/tracker dedup** | `dedup_check.py` + `read_jds.py` | Classifies candidates against your real `.xlsx` trackers and on-disk company folders — URL / ATS-id / company+title layers — so an applied or declined role never resurfaces |
 | **Backlog purge** | `purge_opportunities.py` | Sweeps the opportunities sheet: moves declined rows to an append-only rejected sheet, drops applied rows, renumbers |
 | **Promotion** | `promote_pending.py` | Graduates a `Pending-applications/<Company>/` folder to applied once your resume lands in it, and writes the tracker row |
+| **Add a role** | `add_opportunity.py` | Appends a role to the backlog, skipping anything already there or already declined |
+| **Link resolver** | `resolve_ats_url.py` | Swaps a LinkedIn link for the company's own posting URL, and checks that it loads |
+| **Safe writes** | `tracker_io.py` | Lock + atomic save, so two overlapping runs can't overwrite each other's edits |
+| **Coverage gaps** | `log_coverage_gaps.py` | Queues companies seen only on LinkedIn, so you can add their ATS to `ats-targets.yaml` |
 
 ### Supported ATS platforms
 
-Greenhouse · Lever · Ashby · SmartRecruiters · Workday · HiBob. Adding another is one adapter function that maps its payload to the common role dict. HiBob shows the pattern extends past plain JSON endpoints too: it sits behind a Cloudflare bot-check, so its adapter does a quick page-then-JSON cookie handshake first — still no login and no API key.
+Greenhouse · Lever · Ashby · SmartRecruiters · Workday · HiBob · Rippling · Oracle Recruiting Cloud · Freshteam (un-keyed boards; untested against a live one), plus the Amazon, Apple and Netflix careers APIs. Adding another is one adapter function that maps its payload to the common role dict. HiBob shows the pattern extends past plain JSON endpoints too: it sits behind a Cloudflare bot-check, so its adapter does a quick page-then-JSON cookie handshake first — still no login and no API key.
 
 ### The fallback layer (`linkedin_fallback.py`)
 
@@ -72,6 +83,8 @@ It's kept separate and labelled a fallback on purpose, because it's a weaker kin
 - Salary and location are **parsed heuristically**, not read from structured fields.
 
 So the contract is explicit: **structured-first; fall back only for coverage the APIs can't reach, and treat that output as needing a human's verification.** To stay consistent, the fallback reuses `discover.py`'s own location classifier, salary parser, freshness check, title filter, and role-dict shape — it's a second *source*, not a second set of rules. Merged results are deduped against the structured pass and tagged `source: "linkedin_fallback"`. Enrichment is sorted by location tier before its cap, so the geographies you care about are never crowded out by the blank-location tail.
+
+LinkedIn's guest search returns only the newest ~60 cards per query and ignores its paging cursor, so the fallback fans out over several narrower queries (keyword × city × time window, set in `config.py`) and unions the results. It is slow on purpose, to stay under the rate limit: expect several minutes. Read the `RESULT=` line it prints to stderr. `degraded` means some queries were throttled, and `no_jd` counts roles whose description couldn't be fetched, so judge those on title alone.
 
 ## Beyond discovery — the folder/tracker layer
 
@@ -94,7 +107,9 @@ sibling of the `seen.json` dedup built into `discover.py`.
 rows you marked not-worth-applying move to the append-only `Rejected
 opportunities` sheet with a date and reason (so they never resurface), rows
 you've already applied to are dropped, and `S.No` is renumbered. Columns are
-mapped by name, so the two sheets can drift without misfiling a reason.
+mapped by name, so the two sheets can drift without misfiling a reason. If you add
+a `Reason for not applying` column and say why you passed, that note is carried
+across too, and the kit's `/rejection-learnings` skill learns from it.
 
 **Folders-as-state promotion** (`promote_pending.py`). The folder's location is
 the state. A role you're preparing sits in `Pending-applications/<Company>/`;
@@ -102,6 +117,17 @@ the moment you drop your resume into it, this graduates the folder to the applie
 set, writes an application-tracker row (`Date applied` = today, status applied,
 carrying `Title`/`Link` from the matching opportunities row), and flags that
 opportunities row `Applied = Y`. Deterministic file + spreadsheet ops.
+
+**Links that stay useful** (`add_opportunity.py` + `resolve_ats_url.py`). LinkedIn
+often sees a role first, so trackers fill up with LinkedIn links. Roles are
+resolved to the company's own posting before the row is written, and the LinkedIn
+link moves to `Company Posting URL` so dedup can still match on it. Matching is
+conservative, because a wrong apply link is worse than a LinkedIn one, and a
+throttled host is never treated as a dead posting.
+
+**Overlapping runs** (`tracker_io.py`). openpyxl rewrites the whole workbook on
+save, so two runs that overlap silently drop each other's edits. Every script here
+holds a lock from load to save. If you write your own, use `edit_workbook()`.
 
 **Still agent-driven, not in this repo:** one stage stays in the
 [tpm-job-search-kit](https://github.com/CtrlAltDeliver/tpm-job-search-kit)
@@ -128,7 +154,9 @@ All the knobs live in **`config.py`**:
 
 - **`DEFAULT_MAX_AGE_DAYS`** — freshness window.
 - **`CONDITIONAL_SALARY_FLOOR`** / **`USD_TO_CAD`** — salary gate and FX for the threshold check.
-- **Location ruleset** — the shipped example is Canada-focused (Calgary preferred, Ontario allowed above a salary floor, elsewhere-onsite rejected). The classifier in `discover.py` is geography-agnostic; swap the regexes in `config.py` for your own search and nothing else changes.
+- **Location ruleset** — the shipped example is Canada-focused (Calgary preferred, Ontario and BC allowed above a salary floor, elsewhere-onsite rejected). The classifier in `discover.py` is geography-agnostic, and won't mistake Vancouver, WA for Vancouver, BC; swap the regexes in `config.py` for your own search and nothing else changes.
+
+- **`SEARCH_QUERIES`**, **`HOME_COUNTRY_NAME`**, **`LINKEDIN_LOCATIONS`** — what the query-based sources (Amazon, Apple, Netflix, LinkedIn) search for, and where.
 
 **Companies to search** live in `ats-targets.yaml` — add or remove entries freely. Each maps a company to its ATS type and slug.
 
@@ -152,7 +180,8 @@ python3 tests/test_filters.py             # discovery-engine filters  (or: pytes
 python3 tests/test_dedup_check.py         # folder/tracker dedup classification
 python3 tests/test_purge_opportunities.py # opportunities-sheet purge
 python3 tests/test_promote_pending.py     # folder promotion + tracker write
-python3 title_filter.py                   # the title ruleset's own 51 self-tests
+python3 tests/test_tracker_tools.py       # locking, adding roles, link matching, coverage queue
+python3 title_filter.py                   # the title ruleset's own 57 self-tests
 ```
 
 ## Project layout
@@ -168,13 +197,18 @@ apply-pipeline/
 ├── dedup_check.py          # classify candidates vs. trackers + folders
 ├── purge_opportunities.py  # sweep the opportunities sheet (needs openpyxl)
 ├── promote_pending.py      # graduate applied folders + write the tracker
+├── add_opportunity.py      # append a role to the backlog
+├── resolve_ats_url.py      # LinkedIn link → company posting URL
+├── tracker_io.py           # lock + atomic save for the workbooks
+├── log_coverage_gaps.py    # queue companies missing from ats-targets.yaml
 ├── ats-targets.yaml        # the companies to search
 ├── seen.example.json       # template for your private applied/declined list
 └── tests/
     ├── test_filters.py
     ├── test_dedup_check.py
     ├── test_purge_opportunities.py
-    └── test_promote_pending.py
+    ├── test_promote_pending.py
+    └── test_tracker_tools.py
 ```
 
 ## License

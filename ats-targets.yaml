@@ -12,6 +12,12 @@
 #   hibob           → <slug>.careers.hibob.com/api/job-ad  (slug = careers subdomain)
 #                     Cloudflare-gated: discover.py GETs /jobs first for the
 #                     __cf_bm cookie, then the JSON. Still no login, no API key.
+#   freshteam       → <slug>.freshteam.com/api/job_postings (un-keyed boards only)
+#   rippling        → api.rippling.com/platform/api/ats/v1/board/<slug>/jobs
+#                     (list + per-job detail; detail fetched only for title/location hits)
+#   oracle_orc      → <host>/hcmRestApi/resources/latest/recruitingCEJobRequisitions
+#                     requires extra fields: host, site
+#   amazon, apple, netflix → company-specific careers APIs, no slug needed
 #
 # Status legend:
 #   verified — slug confirmed live with N jobs as of last probe (see job_count)
@@ -169,10 +175,8 @@
 # -----------------------------------------------------------------------------
 
 - company: Apple
-  ats: custom
-  slug: ""
-  status: todo
-  notes: jobs.apple.com — custom ATS, search API exists but undocumented
+  ats: apple
+  status: verified
 
 - company: Google
   ats: custom
@@ -223,10 +227,8 @@
   notes: careers.amd.com — confirmed custom ATS, NOT Workday (search results show no AMD listings on myworkdayjobs.com)
 
 - company: Netflix
-  ats: custom
-  slug: ""
-  status: todo
-  notes: jobs.netflix.com — custom ATS, no clean public JSON endpoint
+  ats: netflix
+  status: verified
 
 - company: Shopify
   ats: custom
@@ -235,10 +237,11 @@
   notes: shopify.com/careers — custom ATS, no clean public JSON endpoint
 
 - company: eBay
-  ats: custom
-  slug: ""
-  status: todo
-  notes: jobs.ebayinc.com — custom
+  ats: workday
+  tenant: ebay
+  wd_host: wd5
+  board: apply
+  status: verified
 
 - company: Paymentus
   ats: custom
@@ -298,10 +301,9 @@
   notes: clio.com/about/careers — check; likely Greenhouse-embedded under a non-obvious slug
 
 - company: Jane App
-  ats: lever
-  slug: janeapp
-  status: todo
-  notes: jobs.lever.co/janeapp — Lever (private board; API returned no public data on probe). Try GET https://jobs.lever.co/janeapp manually.
+  ats: ashby
+  slug: jane
+  status: verified
 
 - company: TikTok
   ats: custom
@@ -458,10 +460,8 @@
 # Batch 1 — custom ATSes / no public API
 
 - company: Amazon
-  ats: custom
-  slug: ""
-  status: todo
-  notes: amazon.jobs — custom ATS, manual check only
+  ats: amazon
+  status: verified
 
 - company: ApplyBoard
   ats: custom
@@ -1325,10 +1325,9 @@
   notes: 2026-06-21 — `site:myworkdayjobs.com bombardier` returned 0 hits. Confirmed NOT on Workday. Custom careers at careers.bombardier.com.
 
 - company: ServiceNow
-  ats: custom
-  slug: ""
-  status: todo
-  notes: 2026-06-21 — `site:myworkdayjobs.com servicenow` returned 0 servicenow.* hits. Confirmed NOT on Workday. Custom careers at servicenow.com/careers.html.
+  ats: smartrecruiters
+  slug: servicenow
+  status: verified
 
 - company: Oracle
   ats: custom
@@ -1558,3 +1557,187 @@
   board: intactfc
   status: verified
   job_count: 167
+
+# -----------------------------------------------------------------------------
+# Batch 8 — companies first seen through the LinkedIn fallback, then promoted to
+# native coverage after probing their ATS endpoint (see log_coverage_gaps.py).
+# -----------------------------------------------------------------------------
+
+- company: Coder
+  ats: ashby
+  slug: coder
+  status: verified
+  job_count: 31
+
+- company: MineSense Technologies Ltd
+  ats: lever
+  slug: minesense
+  status: verified
+  job_count: 10
+
+- company: Motive
+  ats: greenhouse
+  slug: gomotive
+  status: verified
+
+- company: Dutch
+  ats: lever
+  slug: dutch
+  status: verified
+  job_count: 14
+
+- company: Miovision
+  ats: ashby
+  slug: miovision
+  status: verified
+  job_count: 19
+
+- company: Guidewire
+  ats: workday
+  tenant: guidewire
+  wd_host: wd5
+  board: External
+  status: verified
+  job_count: 124
+
+- company: PocketHealth
+  ats: lever
+  slug: PocketHealth
+  status: verified
+  job_count: 8
+
+- company: Kepler Communications
+  ats: lever
+  slug: kepler
+  status: verified
+  job_count: 5
+
+- company: CoLab Software
+  ats: greenhouse
+  slug: colabsoftware
+  status: verified
+  job_count: 28
+
+- company: Nokia
+  ats: oracle_orc
+  host: fa-evmr-saasfaprod1.fa.ocs.oraclecloud.com
+  site: CX_1
+  status: verified
+  job_count: 581
+
+- company: Infoblox
+  ats: oracle_orc
+  host: efpv.fa.us6.oraclecloud.com
+  site: CX_1
+  status: verified
+  job_count: 86
+
+- company: Kaseya
+  ats: greenhouse
+  slug: kaseya
+  status: verified
+  job_count: 98
+
+- company: Avetta
+  ats: greenhouse
+  slug: avetta
+  status: verified
+  job_count: 10
+
+- company: StackAdapt
+  ats: greenhouse
+  slug: stackadapt
+  status: verified
+  job_count: 75
+
+- company: Thinkific
+  ats: ashby
+  slug: thinkific
+  status: verified
+  job_count: 2
+
+- company: UiPath
+  ats: ashby
+  slug: uipath
+  status: verified
+  job_count: 107
+
+- company: Juniper Square
+  ats: ashby
+  slug: junipersquare
+  status: verified
+  job_count: 46
+
+- company: OpenLoop
+  ats: ashby
+  slug: openloophealth
+  status: verified
+  job_count: 70
+
+- company: Motorola Solutions
+  ats: workday
+  tenant: motorolasolutions
+  wd_host: wd5
+  board: Careers
+  status: verified
+  job_count: 877
+
+- company: Tenstorrent
+  ats: greenhouse
+  slug: tenstorrent
+  status: verified
+  job_count: 133
+
+- company: Conga
+  ats: greenhouse
+  slug: conga
+  status: verified
+  job_count: 45
+
+- company: Redwood Software
+  ats: greenhouse
+  slug: redwoodsoftware
+  status: verified
+  job_count: 40
+
+- company: BeyondTrust
+  ats: greenhouse
+  slug: beyondtrust
+  status: verified
+  job_count: 36
+
+- company: Olix
+  ats: ashby
+  slug: olix
+  status: verified
+  job_count: 25
+
+- company: Vantage
+  ats: ashby
+  slug: vantage
+  status: verified
+  job_count: 7
+
+- company: Moment Energy
+  ats: greenhouse
+  slug: momentenergy
+  status: verified
+  job_count: 25
+
+- company: Telesat
+  ats: lever
+  slug: telesat
+  status: verified
+  job_count: 50
+
+- company: Bankjoy
+  ats: ashby
+  slug: bankjoy
+  status: verified
+  job_count: 6
+
+- company: D-Wave Quantum
+  ats: rippling
+  slug: d-wave-quantum
+  status: verified
+  job_count: 1

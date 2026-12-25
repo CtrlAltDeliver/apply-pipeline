@@ -45,6 +45,21 @@ _COMPANY_SUFFIXES = {
     "group", "holdings",
 }
 
+# Parent-company tokens some sources append inline without brackets, e.g.
+# "Prime Video Amazon MGM Studios" for "Prime Video (Amazon MGM Studios)".
+# Stripped from the tail only, and never down to nothing, so a company that IS
+# one of these words ("Amazon") survives. Extend as new parents show up.
+_COMPANY_PARENT_TOKENS = {
+    "amazon", "mgm", "warner", "bros", "discovery",
+}
+# Stripped only as part of a run containing a parent token above. On their own
+# they distinguish employers: "Motive Studio" is not "Motive".
+_STUDIO_WORDS = {"studios", "studio", "productions", "pictures"}
+
+# "<Company> - <Team>" / "<Company>, <Team>": keep the company. Only spaced
+# separators match, so "T-Mobile" and "Coca-Cola" are untouched.
+_COMPANY_TEAM_QUALIFIER_RX = re.compile(r"\s-\s|,\s")
+
 # Trailing parenthetical qualifier, e.g. "CNN (Warner Bros. Discovery)".
 # Must be stripped BEFORE _PUNCT_RX runs, which would otherwise eat the
 # brackets and leave the qualifier behind as bare tokens. Anchored to the end
@@ -55,8 +70,9 @@ _COMPANY_TRAILING_PAREN_RX = re.compile(r"\s*\([^()]*\)\s*$")
 def normalize_company(raw: str) -> str:
     """Canonicalize a company name for dedup comparison.
 
-    Lowercases, strips trailing parenthetical qualifiers, collapses
-    punctuation/whitespace, then strips trailing corporate-suffix tokens so
+    Lowercases, strips trailing parenthetical and team qualifiers, collapses
+    punctuation/whitespace, then strips trailing corporate-suffix and
+    parent-company tokens so
     "Scribd Inc" == "Scribd" and "Smart Technologies" == "Smart". Falls back
     to the punctuation-collapsed string if stripping would leave nothing.
     """
@@ -66,11 +82,19 @@ def normalize_company(raw: str) -> str:
         if not stripped or stripped == s:
             break
         s = stripped
+    m = _COMPANY_TEAM_QUALIFIER_RX.search(s)
+    if m and s[:m.start()].strip():
+        s = s[:m.start()].strip()
     s = _PUNCT_RX.sub(" ", s)
     s = _WS_RX.sub(" ", s).strip()
     if not s:
         return s
     tokens = s.split()
+    end = len(tokens)
+    while end > 1 and tokens[end - 1] in _COMPANY_PARENT_TOKENS | _STUDIO_WORDS:
+        end -= 1
+    if _COMPANY_PARENT_TOKENS & set(tokens[end:]):
+        tokens = tokens[:end]
     while len(tokens) > 1 and tokens[-1] in _COMPANY_SUFFIXES:
         tokens.pop()
     return " ".join(tokens)

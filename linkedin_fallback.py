@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import http.client
 import json
 import re
 import sys
@@ -53,25 +54,26 @@ from normalize import normalize_title, normalize_company  # noqa: E402
 # ---------------------------------------------------------------------------
 # Search configuration
 
-KEYWORDS = ["Technical Program Manager", "Technical Project Manager"]
-
-# LinkedIn TPR filter r2592000 = past 30 days; sortBy=DD (date-descending) also
-# makes the `start` paging cursor actually advance on this endpoint.
+# One guest query returns the newest ~60 cards and nothing more: the `start`
+# paging cursor is ignored (start=0 and start=25 return the same ids). So recall
+# comes from fanning out over several narrower queries and unioning the results.
+# When measured, ten queries returned 341 unique cards against 60 for one.
+TPR_30_DAYS = "r2592000"
+TPR_7_DAYS = "r604800"
 SEARCH_TEMPLATE = (
     "https://www.linkedin.com/jobs/search"
-    "?keywords={keywords}&location={location}&f_TPR=r2592000&sortBy=DD&start={start}"
+    "?keywords={keywords}&location={location}&f_TPR={tpr}&sortBy=DD"
 )
-SEARCH_LOCATION = "Canada"   # mirrors the example geography in config.py
-SEARCH_PAGE_SIZE = 25
-MAX_SEARCH_PAGES = 5
-SEARCH_PAGE_SLEEP = 0.8
+SEARCH_SLEEP = 4.0                    # bursts faster than this draw HTTP 429
+SEARCH_RETRY_BACKOFF = (10, 30, 60)   # losing a search page costs ~60 cards
+ENRICH_RETRY_BACKOFF = (5,)           # losing a job page costs one JD body
 
 # Enrich the top survivors, sorted by the engine's location ranking so the
 # priority tiers get the budget first. The cap is high enough that a role whose
 # guest-view card location is blank (ranked lowest) still gets enriched rather
 # than stranded — see the sort before the cap in run().
-DEFAULT_MAX_ENRICH = 100
-ENRICH_SLEEP = 1.0
+DEFAULT_MAX_ENRICH = 150
+ENRICH_SLEEP = 1.5
 CONTENT_CHARS = 3000  # tighter than the ATS path (6000): far more candidates here
 REQUEST_TIMEOUT = 20
 
@@ -107,17 +109,32 @@ POSTED_DATE_RE = re.compile(r'"datePosted"\s*:\s*"([0-9]{4}-[0-9]{2}-[0-9]{2})')
 # ---------------------------------------------------------------------------
 # HTTP
 
-def _fetch(url):
+def _fetch(url, backoff):
+    """GET with retries. Returns (body or None, status), where status is "ok",
+    "partial", or a short failure reason such as "http_429"."""
     req = urllib.request.Request(url, headers={
         "User-Agent": config.USER_AGENT_BROWSER,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.5",
     })
-    try:
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as r:
-            return r.read().decode("utf-8", errors="replace")
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
-        return None
+    status = "unknown"
+    for pause in (0, *backoff):
+        time.sleep(pause)
+        try:
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as r:
+                return r.read().decode("utf-8", errors="replace"), "ok"
+        except urllib.error.HTTPError as e:
+            status = f"http_{e.code}"
+            if e.code not in (429, 500, 502, 503, 504):
+                break  # not transient (404 = posting pulled)
+        except http.client.IncompleteRead as e:
+            # Dropped mid-body. What arrived is often enough to parse.
+            if e.partial:
+                return e.partial.decode("utf-8", errors="replace"), "partial"
+            status = "incomplete_read"
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as e:
+            status = type(e).__name__.lower()
+    return None, status
 
 
 # ---------------------------------------------------------------------------
@@ -155,30 +172,29 @@ def _parse_search_page(body):
     return out
 
 
-def _collect(keywords):
+def build_queries():
+    """The (keyword, location, time window) matrix to fan out over."""
+    core = [q.title() for q in config.SEARCH_QUERIES]
+    home = config.HOME_COUNTRY_NAME
+    return ([(kw, loc, TPR_30_DAYS) for kw in core for loc in config.LINKEDIN_LOCATIONS]
+            + [(kw, home, TPR_7_DAYS) for kw in core]
+            + [(kw, home, TPR_30_DAYS) for kw in config.LINKEDIN_EXTRA_KEYWORDS])
+
+
+def _collect(queries, stats):
+    """Run every query and union the cards by job id. Failed queries are named
+    in stats["truncated"] so a rate-limited run can't pass for a complete one."""
     by_id = {}
-    for kw in keywords:
-        kwq = urllib.request.quote(kw)
-        for page in range(MAX_SEARCH_PAGES):
-            url = SEARCH_TEMPLATE.format(
-                keywords=kwq, location=urllib.request.quote(SEARCH_LOCATION),
-                start=page * SEARCH_PAGE_SIZE,
-            )
-            body = _fetch(url)
-            if not body:
-                break
-            jobs = _parse_search_page(body)
-            if not jobs:
-                break
-            new = 0
-            for j in jobs:
-                if j["job_id"] not in by_id:
-                    by_id[j["job_id"]] = j
-                    new += 1
-            if new == 0:
-                break
-            if page < MAX_SEARCH_PAGES - 1:
-                time.sleep(SEARCH_PAGE_SLEEP)
+    for kw, loc, tpr in queries:
+        body, status = _fetch(SEARCH_TEMPLATE.format(
+            keywords=urllib.request.quote(kw), location=urllib.request.quote(loc), tpr=tpr,
+        ), SEARCH_RETRY_BACKOFF)
+        if body:
+            for j in _parse_search_page(body):
+                by_id.setdefault(j["job_id"], j)
+        else:
+            stats["truncated"].append(f"{kw}|{loc}|{tpr} ({status})")
+        time.sleep(SEARCH_SLEEP)
     return list(by_id.values())
 
 
@@ -187,8 +203,11 @@ def _collect(keywords):
 
 def _enrich(job):
     """Fetch /jobs/view/<id>/ and pull location, salary, posted date, JD body."""
-    body = _fetch(job["url"])
+    body, status = _fetch(job["url"], ENRICH_RETRY_BACKOFF)
     if not body:
+        # The role keeps its search-card location, so one throttled page can't
+        # delete a candidate we already know is in the right city.
+        job["enrich_error"] = status
         return job
 
     location = None
@@ -234,10 +253,12 @@ def _enrich(job):
 # Pipeline
 
 def run(max_enrich=DEFAULT_MAX_ENRICH):
-    stats = {"fetched": 0, "title_pass": 0, "location_pre_pass": 0,
-             "enriched": 0, "location_pass": 0}
+    queries = build_queries()
+    stats = {"queries": len(queries), "truncated": [], "fetched": 0, "title_pass": 0,
+             "location_pre_pass": 0, "enriched": 0, "enrich_errors": {},
+             "location_pass": 0, "drops": {}, "no_jd": 0}
 
-    raw = _collect(KEYWORDS)
+    raw = _collect(queries, stats)
     stats["fetched"] = len(raw)
 
     # Title filter — same rules as the ATS path.
@@ -263,20 +284,38 @@ def run(max_enrich=DEFAULT_MAX_ENRICH):
 
     enriched = []
     for j in pre[:max_enrich]:
-        enriched.append(_enrich(j))
-        stats["enriched"] += 1
+        try:
+            _enrich(j)
+        except Exception as e:  # noqa: BLE001 — one bad page must not end the run
+            j["enrich_error"] = type(e).__name__
+        enriched.append(j)
+        # Count every failure, including the ones _enrich() absorbs.
+        err = j.get("enrich_error")
+        if err:
+            stats["enrich_errors"][err] = stats["enrich_errors"].get(err, 0) + 1
+        else:
+            stats["enriched"] += 1
         time.sleep(ENRICH_SLEEP)
 
     # Post-enrich decision using the enriched location + the engine's classifier
     # and salary floor — identical logic to discover.discover().
+    # Drops are counted by reason: silent ones hide classifier bugs.
     candidates = []
+
+    def drop(j, reason):
+        stats["drops"][reason] = stats["drops"].get(reason, 0) + 1
+        where = j.get("location") or j.get("card_location") or "no location"
+        print(f"DROP {j['company']} — {j['title']} [{where}] -> {reason}", file=sys.stderr)
+
     for j in enriched:
         tier = classify_location(j.get("location") or j.get("card_location", ""))
         if tier == "reject":
+            drop(j, "location")
             continue
         if tier == "conditional" and config.CONDITIONAL_SALARY_FLOOR:
             sp = j.get("salary_parsed")
             if sp and sp.get("max", 0) < config.CONDITIONAL_SALARY_FLOOR:
+                drop(j, "salary_below_floor")
                 continue
             if not sp:
                 j["needs_salary_review"] = True
@@ -289,6 +328,9 @@ def run(max_enrich=DEFAULT_MAX_ENRICH):
         j["location_tier"] = tier
         j["age_days"] = _age_days(j.get("updated_at"))
         j["source"] = "linkedin_fallback"   # so downstream can flag "verify manually"
+        if not j["content"]:
+            j["needs_jd_review"] = True     # no JD body: scored on title alone
+            stats["no_jd"] += 1
         candidates.append(j)
     stats["location_pass"] = len(candidates)
 
@@ -303,18 +345,25 @@ def main():
     ap = argparse.ArgumentParser(description="LinkedIn fallback source for the discovery engine.")
     ap.add_argument("--max-enrich", type=int, default=DEFAULT_MAX_ENRICH)
     ap.add_argument("--pretty", action="store_true")
+    ap.add_argument("--out", help="write the JSON here instead of stdout")
     args = ap.parse_args()
 
     result = run(max_enrich=args.max_enrich)
+    s = result["stats"]
+    # Status goes to stderr so stdout stays valid JSON.
+    print(f"RESULT={'degraded' if s['truncated'] else 'ok'} fetched={s['fetched']} "
+          f"title_pass={s['title_pass']} "
+          f"enriched={s['enriched']}/{s['enriched'] + sum(s['enrich_errors'].values())} "
+          f"kept={s['location_pass']} no_jd={s['no_jd']} drops={s['drops']}", file=sys.stderr)
+    for q in s["truncated"]:
+        print(f"TRUNCATED {q}", file=sys.stderr)
     if args.pretty:
-        s = result["stats"]
-        print(f"[fallback] fetched={s['fetched']} title_pass={s['title_pass']} "
-              f"pre={s['location_pre_pass']} enriched={s['enriched']} "
-              f"kept={s['location_pass']}")
         for c in result["candidates"]:
             age = f"{c['age_days']}d" if c.get("age_days") is not None else "age?"
             print(f"  [{c['location_tier']:<12}] [{age:>5}] {c['company']:<22} {c['title']}")
             print(f"  {'':<23} {c['location']}  ({len(c.get('content',''))} chars JD)")
+    elif args.out:
+        Path(args.out).write_text(json.dumps(result, indent=2), encoding="utf-8")
     else:
         print(json.dumps(result, indent=2))
 

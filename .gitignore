@@ -1,5 +1,10 @@
 # Your private search history — never commit.
 seen.json
+ats-coverage-gaps.csv
+*candidates.json
+*.xlsx
+.*.lock
+.tracker-writes.log
 
 # Python
 __pycache__/

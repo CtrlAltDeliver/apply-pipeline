@@ -93,6 +93,21 @@ def test_build_rejected_row_maps_by_name():
     assert row == ["TPM", "Acme", "2026-01-01", "Valid = N"]
 
 
+def test_your_reason_is_carried_beside_the_automatic_one():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "opps.xlsx")
+        _make_workbook(path, [_row(1, "Not Worth", "MehCo", worth="N")])
+        wb = load_workbook(path)
+        wb["Opportunities"].cell(row=1, column=11, value="Reason for not applying")
+        wb["Opportunities"].cell(row=2, column=11, value="Needs a clearance")
+        wb.save(path)
+        purge(path)
+        rej = load_workbook(path)["Rejected opportunities"]
+        row = dict(zip([c.value for c in rej[1]], [c.value for c in rej[2]]))
+        assert row["Reason for not applying"] == "Needs a clearance"
+        assert row["Reason"] == "Worth Applying = N"
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failures = []

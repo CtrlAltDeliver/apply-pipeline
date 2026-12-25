@@ -26,6 +26,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import os
 import shutil
@@ -33,6 +34,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from normalize import normalize_company, normalize_title  # noqa: E402
+from tracker_io import save_atomic, tracker_lock  # noqa: E402
 from read_jds import RESUME_RX, COVER_RX, normalize_filename_title  # noqa: E402
 
 PENDING_DIRNAME = "Pending-applications"
@@ -149,6 +151,15 @@ def _move_folder(src: str, dst: str):
 
 
 def promote(root: str, tracker_path: str, opps_path: str, today: str | None = None) -> dict:
+    """Promote every ready folder, holding both tracker locks throughout."""
+    with contextlib.ExitStack() as locks:
+        for path in (tracker_path, opps_path):
+            if os.path.isfile(path):
+                locks.enter_context(tracker_lock(path, label="promote_pending"))
+        return _promote(root, tracker_path, opps_path, today)
+
+
+def _promote(root: str, tracker_path: str, opps_path: str, today: str | None) -> dict:
     today = today or dt.date.today().isoformat()
     pending_root = os.path.join(root, PENDING_DIRNAME)
     result = {"promoted": [], "skipped_no_resume": [], "tracker_rows": 0}
@@ -196,9 +207,9 @@ def promote(root: str, tracker_path: str, opps_path: str, today: str | None = No
         result["promoted"].append(company)
 
     if tracker_wb is not None:
-        tracker_wb.save(tracker_path)
+        save_atomic(tracker_wb, tracker_path, label="promote_pending")
     if opps_wb is not None:
-        opps_wb.save(opps_path)
+        save_atomic(opps_wb, opps_path, label="promote_pending")
     return result
 
 
